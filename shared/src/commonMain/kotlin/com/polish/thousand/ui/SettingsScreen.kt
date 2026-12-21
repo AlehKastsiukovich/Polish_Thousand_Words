@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.Role
@@ -43,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.polish.thousand.SystemBackHandler
+import com.polish.thousand.content.AppText
 import com.polish.thousand.content.SupportLanguage
 import com.polish.thousand.content.appText
 import com.polish.thousand.content.rememberAppVersion
@@ -50,6 +53,9 @@ import com.polish.thousand.content.supportsProgressRestoreOnReinstall
 import com.polish.thousand.core.designsystem.PolishThousandTheme
 import com.polish.thousand.core.designsystem.appColors
 import com.polish.thousand.core.designsystem.appSpacing
+import com.polish.thousand.sync.SyncError
+import com.polish.thousand.sync.SyncStatus
+import com.polish.thousand.sync.SyncUiState
 
 @Composable
 internal fun SettingsScreen(
@@ -64,14 +70,21 @@ internal fun SettingsScreen(
     onUnlockClick: () -> Unit = {},
     onPaymentMessageClick: () -> Unit = {},
     onLanguageChanged: (SupportLanguage) -> Unit = {},
-    onResetProgressClick: () -> Unit = {}
+    onResetProgressClick: () -> Unit = {},
+    syncUiState: SyncUiState = SyncUiState(isAvailable = false),
+    onSignInClick: () -> Unit = {},
+    onRetrySyncClick: () -> Unit = {},
+    onSignOutClick: () -> Unit = {},
+    onDeleteAccountClick: () -> Unit = {}
 ) {
     var isLanguagePickerVisible by rememberSaveable { mutableStateOf(false) }
     var isResetConfirmationVisible by rememberSaveable { mutableStateOf(false) }
+    var isDeleteAccountConfirmationVisible by rememberSaveable { mutableStateOf(false) }
     val appVersion = rememberAppVersion()
 
     SettingsBackground {
         if (isLanguagePickerVisible) {
+            SystemBackHandler { isLanguagePickerVisible = false }
             SupportLanguagePicker(
                 selectedLanguage = supportLanguage,
                 onBackClick = { isLanguagePickerVisible = false },
@@ -94,52 +107,88 @@ internal fun SettingsScreen(
                 onUnlockClick = onUnlockClick,
                 onPaymentMessageClick = onPaymentMessageClick,
                 onResetProgressClick = { isResetConfirmationVisible = true },
+                syncUiState = syncUiState,
+                onSignInClick = onSignInClick,
+                onRetrySyncClick = onRetrySyncClick,
+                onSignOutClick = onSignOutClick,
+                onDeleteAccountClick = { isDeleteAccountConfirmationVisible = true },
                 version = appVersion.displayValue()
             )
         }
 
         if (isResetConfirmationVisible) {
             val text = supportLanguage.appText
-            AlertDialog(
-                onDismissRequest = { isResetConfirmationVisible = false },
-                shape = RoundedCornerShape(28.dp),
-                containerColor = MaterialTheme.colorScheme.surface,
-                title = {
-                    Text(
-                        text = text.settingsResetProgressTitle,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                text = {
-                    Text(
-                        text = text.settingsResetProgressMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            isResetConfirmationVisible = false
-                            onResetProgressClick()
-                        }
-                    ) {
-                        Text(
-                            text = text.settingsResetProgressConfirm,
-                            color = MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { isResetConfirmationVisible = false }) {
-                        Text(text = text.settingsResetProgressCancel)
-                    }
-                }
+            DestructiveConfirmationDialog(
+                title = text.settingsResetProgressTitle,
+                message = text.settingsResetProgressMessage,
+                confirmLabel = text.settingsResetProgressConfirm,
+                cancelLabel = text.settingsResetProgressCancel,
+                onConfirm = onResetProgressClick,
+                onDismiss = { isResetConfirmationVisible = false }
+            )
+        }
+
+        if (isDeleteAccountConfirmationVisible) {
+            val text = supportLanguage.appText
+            DestructiveConfirmationDialog(
+                title = text.settingsDeleteAccountTitle,
+                message = text.settingsDeleteAccountMessage,
+                confirmLabel = text.settingsDeleteAccountConfirm,
+                cancelLabel = text.settingsResetProgressCancel,
+                onConfirm = onDeleteAccountClick,
+                onDismiss = { isDeleteAccountConfirmationVisible = false }
             )
         }
     }
+}
+
+@Composable
+private fun DestructiveConfirmationDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    cancelLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onDismiss()
+                    onConfirm()
+                }
+            ) {
+                Text(
+                    text = confirmLabel,
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = cancelLabel)
+            }
+        }
+    )
 }
 
 @Composable
@@ -188,6 +237,11 @@ private fun CompactSettingsContent(
     onUnlockClick: () -> Unit,
     onPaymentMessageClick: () -> Unit,
     onResetProgressClick: () -> Unit,
+    syncUiState: SyncUiState,
+    onSignInClick: () -> Unit,
+    onRetrySyncClick: () -> Unit,
+    onSignOutClick: () -> Unit,
+    onDeleteAccountClick: () -> Unit,
     version: String
 ) {
     val spacing = MaterialTheme.appSpacing
@@ -215,6 +269,21 @@ private fun CompactSettingsContent(
                 onClick = onLanguageClick
             )
 
+            if (syncUiState.isAvailable || supportsProgressRestoreOnReinstall) {
+                Spacer(modifier = Modifier.height(spacing.xl))
+                SettingsSectionLabel(text = text.settingsSyncSection)
+                Spacer(modifier = Modifier.height(spacing.sm))
+
+                ProgressSafetyCard(
+                    supportLanguage = supportLanguage,
+                    syncUiState = syncUiState,
+                    onSignInClick = onSignInClick,
+                    onRetrySyncClick = onRetrySyncClick,
+                    onSignOutClick = onSignOutClick,
+                    onDeleteAccountClick = onDeleteAccountClick
+                )
+            }
+
             Spacer(modifier = Modifier.height(spacing.xl))
             SettingsSectionLabel(text = text.settingsAccessSection)
             Spacer(modifier = Modifier.height(spacing.sm))
@@ -228,8 +297,7 @@ private fun CompactSettingsContent(
                 onUnlockClick = onUnlockClick,
                 onRestorePurchasesClick = onRestorePurchasesClick,
                 onResetProgressClick = onResetProgressClick,
-                hasProgress = learnedWords > 0 || completedLessons > 0,
-                showBackupInfo = supportsProgressRestoreOnReinstall
+                hasProgress = learnedWords > 0 || completedLessons > 0
             )
 
             if (paymentMessage != null) {
@@ -330,6 +398,113 @@ private fun LanguageSettingRow(
 }
 
 @Composable
+private fun ProgressSafetyCard(
+    supportLanguage: SupportLanguage,
+    syncUiState: SyncUiState,
+    onSignInClick: () -> Unit,
+    onRetrySyncClick: () -> Unit,
+    onSignOutClick: () -> Unit,
+    onDeleteAccountClick: () -> Unit
+) {
+    val text = supportLanguage.appText
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column {
+            // A signed-in user is covered by the cloud copy, which is the stronger guarantee.
+            val showsBackupInfo = supportsProgressRestoreOnReinstall && !syncUiState.isSignedIn
+            if (showsBackupInfo) {
+                ProgressBackupInfoRow(
+                    title = text.settingsBackupTitle,
+                    description = text.settingsBackupDescription
+                )
+            }
+            if (syncUiState.isAvailable) {
+                if (showsBackupInfo) SettingsDivider()
+                ProgressBackupInfoRow(
+                    title = text.settingsSyncTitle,
+                    description = syncUiState.userEmail ?: text.settingsSyncDescription
+                )
+                CloudSyncActions(
+                    text = text,
+                    syncUiState = syncUiState,
+                    onSignInClick = onSignInClick,
+                    onRetrySyncClick = onRetrySyncClick,
+                    onSignOutClick = onSignOutClick,
+                    onDeleteAccountClick = onDeleteAccountClick
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudSyncActions(
+    text: AppText,
+    syncUiState: SyncUiState,
+    onSignInClick: () -> Unit,
+    onRetrySyncClick: () -> Unit,
+    onSignOutClick: () -> Unit,
+    onDeleteAccountClick: () -> Unit
+) {
+    val isIdle = syncUiState.status != SyncStatus.Syncing
+    val error = syncUiState.error
+    Column(modifier = Modifier.padding(start = 52.dp, end = 16.dp, bottom = 6.dp)) {
+        if (error != null || syncUiState.isSignedIn || !isIdle) {
+            Text(
+                text = error?.message(text) ?: syncStatusLabel(syncUiState.status, text),
+                modifier = Modifier.padding(start = 12.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (error != null) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
+            )
+        }
+        if (!syncUiState.isSignedIn) {
+            TextButton(onClick = onSignInClick, enabled = isIdle) {
+                Text(text.settingsSyncSignIn, fontWeight = FontWeight.SemiBold)
+            }
+            return@Column
+        }
+        Row {
+            if (error == SyncError.SyncFailed) {
+                TextButton(onClick = onRetrySyncClick) {
+                    Text(text.settingsSyncRetry, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            TextButton(onClick = onSignOutClick, enabled = isIdle) {
+                Text(text.settingsSyncSignOut)
+            }
+        }
+        TextButton(onClick = onDeleteAccountClick, enabled = isIdle) {
+            Text(
+                text = text.settingsDeleteAccount,
+                color = if (isIdle) MaterialTheme.colorScheme.error else Color.Unspecified
+            )
+        }
+    }
+}
+
+private fun syncStatusLabel(status: SyncStatus, text: AppText): String = when (status) {
+    SyncStatus.Syncing -> text.settingsSyncSyncing
+    SyncStatus.Synced -> text.settingsSyncSynced
+    SyncStatus.LocalOnly,
+    SyncStatus.NeedsRetry -> text.settingsSyncLocalOnly
+}
+
+private fun SyncError.message(text: AppText): String = when (this) {
+    SyncError.SignInFailed -> text.syncErrorSignIn
+    SyncError.SyncFailed -> text.syncErrorCloud
+    SyncError.AppUpdateRequired -> text.syncErrorUpdateRequired
+    SyncError.AccountDeletionFailed -> text.syncErrorAccountDeletion
+}
+
+@Composable
 private fun AccessAndDataCard(
     supportLanguage: SupportLanguage,
     hasPremium: Boolean,
@@ -339,8 +514,7 @@ private fun AccessAndDataCard(
     onUnlockClick: () -> Unit,
     onRestorePurchasesClick: () -> Unit,
     onResetProgressClick: () -> Unit,
-    hasProgress: Boolean,
-    showBackupInfo: Boolean
+    hasProgress: Boolean
 ) {
     val text = supportLanguage.appText
     Surface(
@@ -403,14 +577,6 @@ private fun AccessAndDataCard(
                     text = text.settingsProgressSaved,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            if (showBackupInfo) {
-                SettingsDivider()
-                ProgressBackupInfoRow(
-                    title = text.settingsBackupTitle,
-                    description = text.settingsBackupDescription
                 )
             }
 

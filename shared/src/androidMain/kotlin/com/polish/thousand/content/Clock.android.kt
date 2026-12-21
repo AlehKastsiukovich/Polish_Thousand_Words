@@ -1,5 +1,5 @@
 package com.polish.thousand.content
 
-internal actual fun currentEpochDay(): Long = System.currentTimeMillis() / MillisPerDay
+import java.time.LocalDate
 
-private const val MillisPerDay = 86_400_000L
+internal actual fun currentEpochDay(): Long = LocalDate.now().toEpochDay()

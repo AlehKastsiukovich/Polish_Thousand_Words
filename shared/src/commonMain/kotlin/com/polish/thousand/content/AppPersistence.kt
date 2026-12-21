@@ -1,8 +1,17 @@
 package com.polish.thousand.content
 
-import androidx.compose.runtime.Composable
+import com.polish.thousand.sync.ProgressSyncMetadata
+import org.koin.core.scope.Scope
+
+/** Storage namespace used while nobody is signed in. */
+internal const val GuestScope = "guest"
 
 internal interface AppPersistence {
+    val currentScope: String
+    fun switchScope(scope: String)
+
+    /** Removes all progress stored in [currentScope]. Purchase flags are global and stay. */
+    fun clearCurrentScope()
     fun loadSupportLanguage(): SupportLanguage?
     fun saveSupportLanguage(language: SupportLanguage)
     fun loadCompletedLessonIds(): Set<String>
@@ -25,10 +34,11 @@ internal interface AppPersistence {
     fun saveActiveDays(days: Set<Long>)
     fun loadProgressCheckpoint(): ProgressCheckpoint?
     fun saveProgressCheckpoint(checkpoint: ProgressCheckpoint?)
+    fun loadProgressSyncMetadata(): ProgressSyncMetadata
+    fun saveProgressSyncMetadata(metadata: ProgressSyncMetadata)
 }
 
-@Composable
-internal expect fun rememberAppPersistence(): AppPersistence
+internal expect fun Scope.provideAppPersistence(): AppPersistence
 
 internal data class PendingQuickReview(
     val lessonId: String,

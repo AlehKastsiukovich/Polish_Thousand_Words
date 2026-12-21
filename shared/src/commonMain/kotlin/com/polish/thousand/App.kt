@@ -11,7 +11,6 @@ import androidx.compose.ui.Modifier
 import com.polish.thousand.audio.AppAudioPlayer
 import com.polish.thousand.content.MvpSeedContent
 import com.polish.thousand.content.itemsByIds
-import com.polish.thousand.content.rememberAppPersistence
 import com.polish.thousand.core.designsystem.PolishThousandTheme
 import com.polish.thousand.ui.AchievementCelebrationScreen
 import com.polish.thousand.ui.LanguageSelectionScreen
@@ -25,29 +24,37 @@ import com.polish.thousand.ui.SettingsScreen
 import com.polish.thousand.ui.SoftPaywallScreen
 import com.polish.thousand.ui.SplashScreen
 import com.polish.thousand.ui.WelcomeScreen
+import com.polish.thousand.sync.ProgressSyncCoordinator
+import com.polish.thousand.sync.SyncUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
-import org.koin.core.parameter.parametersOf
 
 @Composable
 fun App() {
     PolishThousandTheme {
-        val persistence = rememberAppPersistence()
-        val appViewModel = koinViewModel<AppViewModel>(
-            parameters = { parametersOf(persistence) }
-        )
-        val lessonViewModel = koinViewModel<LessonViewModel>(
-            parameters = { parametersOf(persistence) }
-        )
+        val progressSync = koinInject<ProgressSyncCoordinator>()
+        val appViewModel = koinViewModel<AppViewModel>()
+        val lessonViewModel = koinViewModel<LessonViewModel>()
         val audioPlayer = koinInject<AppAudioPlayer>()
         val appState by appViewModel.uiState.collectAsState()
         val lessonState by lessonViewModel.uiState.collectAsState()
+        val syncUiState by progressSync.uiState.collectAsState()
 
-        AppForegroundEffect {
-            appViewModel.dispatchIntent(AppIntent.RefreshCurrentDay)
+        LaunchedEffect(progressSync) {
+            progressSync.progressChanged.collect {
+                appViewModel.dispatchIntent(AppIntent.ProgressSyncUpdated)
+            }
         }
+
+        AppForegroundEffect(
+            onForeground = {
+                appViewModel.dispatchIntent(AppIntent.RefreshCurrentDay)
+                progressSync.onForeground()
+            },
+            onBackground = progressSync::onBackground
+        )
 
         DisposableEffect(audioPlayer) {
             onDispose {
@@ -64,31 +71,14 @@ fun App() {
 
         LaunchedEffect(appViewModel, lessonViewModel) {
             lessonViewModel.uiEffect.collect { effect ->
-                when (effect) {
-                    is LessonEffect.LessonCompleted -> appViewModel.dispatchIntent(
-                        AppIntent.LessonCompleted(effect.correctWordIds)
-                    )
-                    is LessonEffect.ReviewAnswered -> {
-                        val route = appViewModel.uiState.value.currentRoute
-                        appViewModel.dispatchIntent(
-                            when (route) {
-                                is AppRoute.QuickReview -> AppIntent.QuickReviewAnswered(effect.wordId, effect.quality)
-                                is AppRoute.FreeReview -> AppIntent.FreeReviewAnswered(effect.wordId, effect.quality)
-                                else -> AppIntent.ScheduledReviewAnswered(effect.wordId, effect.quality)
-                            }
-                        )
-                        if (effect.sessionCompleted) {
-                            appViewModel.dispatchIntent(
-                                when (route) {
-                                    is AppRoute.QuickReview -> AppIntent.QuickReviewCompleted
-                                    is AppRoute.FreeReview -> AppIntent.FreeReviewCompleted
-                                    else -> AppIntent.ReviewCompleted
-                                }
-                            )
-                        }
-                    }
-                }
+                effect.toAppIntents(appViewModel.uiState.value.currentRoute)
+                    .forEach(appViewModel::dispatchIntent)
             }
+        }
+
+        val systemBackIntent = appState.systemBackIntent
+        SystemBackHandler(enabled = systemBackIntent != null) {
+            systemBackIntent?.let(appViewModel::dispatchIntent)
         }
 
         AppContent(
@@ -96,7 +86,15 @@ fun App() {
             lessonState = lessonState,
             dispatchAppIntent = appViewModel::dispatchIntent,
             dispatchLessonIntent = lessonViewModel::dispatchIntent,
-            audioPlayer = audioPlayer
+            audioPlayer = audioPlayer,
+            syncUiState = syncUiState,
+            onSignInClick = progressSync::signIn,
+            onRetrySyncClick = progressSync::retry,
+            onSignOutClick = {
+                lessonViewModel.dispatchIntent(LessonIntent.DiscardSession)
+                progressSync.signOut()
+            },
+            onDeleteAccountClick = progressSync::deleteAccount
         )
     }
 }
@@ -107,7 +105,12 @@ private fun AppContent(
     lessonState: LessonUiState,
     dispatchAppIntent: (AppIntent) -> Boolean,
     dispatchLessonIntent: (LessonIntent) -> Boolean,
-    audioPlayer: AppAudioPlayer
+    audioPlayer: AppAudioPlayer,
+    syncUiState: SyncUiState,
+    onSignInClick: () -> Unit,
+    onRetrySyncClick: () -> Unit,
+    onSignOutClick: () -> Unit,
+    onDeleteAccountClick: () -> Unit
 ) {
     when (val route = appState.currentRoute) {
         AppRoute.Splash -> SplashScreen()
@@ -117,7 +120,9 @@ private fun AppContent(
             interfaceLanguage = appState.bootstrapLanguage,
             onLanguageSelected = { language ->
                 dispatchAppIntent(AppIntent.SelectLanguage(language))
-            }
+            },
+            syncUiState = syncUiState,
+            onSignInClick = onSignInClick
         )
 
         AppRoute.Welcome -> WelcomeScreen(
@@ -226,10 +231,18 @@ private fun AppContent(
             onRestorePurchasesClick = { dispatchAppIntent(AppIntent.RestorePurchases) },
             onUnlockClick = { dispatchAppIntent(AppIntent.PurchaseFullUnlock) },
             onPaymentMessageClick = { dispatchAppIntent(AppIntent.DismissPaymentMessage) },
+            syncUiState = syncUiState,
+            onSignInClick = onSignInClick,
+            onRetrySyncClick = onRetrySyncClick,
+            onSignOutClick = onSignOutClick,
+            onDeleteAccountClick = onDeleteAccountClick,
             onLanguageChanged = { language ->
                 dispatchAppIntent(AppIntent.ChangeSupportLanguage(language))
             },
-            onResetProgressClick = { dispatchAppIntent(AppIntent.ResetProgress) }
+            onResetProgressClick = {
+                dispatchLessonIntent(LessonIntent.DiscardSession)
+                dispatchAppIntent(AppIntent.ResetProgress)
+            }
         )
     }
 }
@@ -293,7 +306,30 @@ private fun PaywallContent(
     )
 }
 
-private data class LessonSessionSpecification(
+/** Translates the result of a lesson or review into changes of the overall progress. */
+internal fun LessonEffect.toAppIntents(route: AppRoute): List<AppIntent> = when (this) {
+    is LessonEffect.LessonCompleted -> listOf(AppIntent.LessonCompleted(correctWordIds))
+    is LessonEffect.ReviewAnswered -> buildList {
+        add(
+            when (route) {
+                is AppRoute.QuickReview -> AppIntent.QuickReviewAnswered(wordId, quality)
+                is AppRoute.FreeReview -> AppIntent.FreeReviewAnswered(wordId, quality)
+                else -> AppIntent.ScheduledReviewAnswered(wordId, quality)
+            }
+        )
+        if (sessionCompleted) {
+            add(
+                when (route) {
+                    is AppRoute.QuickReview -> AppIntent.QuickReviewCompleted
+                    is AppRoute.FreeReview -> AppIntent.FreeReviewCompleted
+                    else -> AppIntent.ReviewCompleted
+                }
+            )
+        }
+    }
+}
+
+internal data class LessonSessionSpecification(
     val sessionKey: String,
     val topicId: String,
     val lessonId: String,
@@ -301,7 +337,7 @@ private data class LessonSessionSpecification(
     val reviewOnly: Boolean
 )
 
-private fun AppRoute.toLessonSessionSpecification(): LessonSessionSpecification? = when (this) {
+internal fun AppRoute.toLessonSessionSpecification(): LessonSessionSpecification? = when (this) {
     is AppRoute.LessonStudy -> LessonSessionSpecification(
         sessionKey = "lesson:$topicId:$lessonId",
         topicId = topicId,

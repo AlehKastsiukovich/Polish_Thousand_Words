@@ -8,6 +8,7 @@ import org.koin.android.ext.koin.androidLogger
 class PolishThousandApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        CurrentActivity.register(this)
         initKoin(
             appDeclaration = {
                 androidLogger()

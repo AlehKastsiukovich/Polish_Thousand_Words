@@ -33,6 +33,7 @@ import com.polish.thousand.core.mvi.UiState
 import com.polish.thousand.payments.PaymentClient
 import com.polish.thousand.payments.PaymentProduct
 import com.polish.thousand.payments.PaymentResult
+import com.polish.thousand.sync.ProgressSyncCoordinator
 
 internal data class AppUiState(
     val supportLanguage: SupportLanguage,
@@ -54,6 +55,18 @@ internal data class AppUiState(
     val backStack: List<AppRoute> = listOf(AppRoute.Splash)
 ) : UiState {
     val currentRoute: AppRoute get() = backStack.last()
+
+    /**
+     * What the system back action does here, or null when it should leave the app.
+     * Result screens sit on top of the finished lesson, so popping them would reopen it.
+     */
+    val systemBackIntent: AppIntent?
+        get() = when (currentRoute) {
+            is AppRoute.LessonCompletion -> AppIntent.ReturnHomeFromCompletion
+            is AppRoute.AchievementCelebration -> AppIntent.ContinueFromAchievement
+            is AppRoute.Paywall, is AppRoute.PaywallGate -> AppIntent.ClosePaywall
+            else -> AppIntent.Back.takeIf { backStack.size > 1 }
+        }
     val nextLesson: LessonContent? get() = MvpSeedContent.nextLesson(completedLessonIds)
     // Only words the learner has actually completed belong to scheduled review.
     // Older app versions could retain states for incorrect lesson answers.
@@ -110,6 +123,7 @@ internal sealed interface AppIntent : UiIntent {
     data object ContinueFree : AppIntent
     data object ClosePaywall : AppIntent
     data object ResetProgress : AppIntent
+    data object ProgressSyncUpdated : AppIntent
 }
 
 internal sealed interface AppEffect : UiEffect
@@ -117,6 +131,7 @@ internal sealed interface AppEffect : UiEffect
 internal class AppViewModel(
     private val persistence: AppPersistence,
     private val paymentClient: PaymentClient,
+    private val progressSync: ProgressSyncCoordinator,
     appDispatchers: AppDispatchers
 ) : StoreViewModel<AppUiState, AppIntent, AppEffect>(
     initialUiState = initialAppState(persistence),
@@ -164,6 +179,7 @@ internal class AppViewModel(
             AppIntent.ContinueFree -> continueFree()
             AppIntent.ClosePaywall -> closePaywall()
             AppIntent.ResetProgress -> resetProgress()
+            AppIntent.ProgressSyncUpdated -> reloadPersistedProgress()
         }
     }
 
@@ -220,6 +236,10 @@ internal class AppViewModel(
                 hasSelectedLanguage = true,
                 backStack = listOf(AppRoute.Welcome)
             )
+        )
+        progressSync.onStableProgressChanged(
+            requestSync = true,
+            supportLanguageChanged = true
         )
     }
 
@@ -280,6 +300,10 @@ internal class AppViewModel(
         persistence.saveSupportLanguage(language)
         updateProgressCheckpointLanguage(language)
         setState(uiState.value.copy(supportLanguage = language))
+        progressSync.onStableProgressChanged(
+            requestSync = true,
+            supportLanguageChanged = true
+        )
     }
 
     private fun completeLesson(correctWordIds: Set<String>) {
@@ -387,6 +411,15 @@ internal class AppViewModel(
                 backStack = state.backStack + nextRoute
             )
         )
+        val changedReviewStateIds = (state.reviewStates.keys + reviewStates.keys)
+            .filterTo(mutableSetOf()) { wordId ->
+                state.reviewStates[wordId] != reviewStates[wordId]
+            }
+        progressSync.onStableProgressChanged(
+            requestSync = true,
+            reviewStateWordIds = changedReviewStateIds,
+            pendingReviewChanged = pendingQuickReview != state.pendingQuickReview
+        )
     }
 
     private fun recordReviewAnswer(
@@ -439,6 +472,10 @@ internal class AppViewModel(
                 pendingQuickReview = pendingQuickReview
             )
         )
+        progressSync.onStableProgressChanged(
+            reviewStateWordIds = setOf(wordId),
+            pendingReviewChanged = pendingQuickReview != state.pendingQuickReview
+        )
     }
 
     private fun completeQuickReview() {
@@ -461,6 +498,7 @@ internal class AppViewModel(
                     backStack = listOf(AppRoute.Welcome)
                 )
             )
+            progressSync.onStableProgressChanged(requestSync = true)
             return
         }
 
@@ -475,6 +513,7 @@ internal class AppViewModel(
                 )
             )
         )
+        progressSync.onStableProgressChanged(requestSync = true)
     }
 
     private fun openCompletionQuickReview() {
@@ -668,6 +707,7 @@ internal class AppViewModel(
         persistence.saveActiveDays(activeDays)
         resetToWelcome(clearSession = true)
         setState(uiState.value.copy(activeDays = activeDays))
+        progressSync.onStableProgressChanged(requestSync = true)
     }
 
     private fun resetProgress() {
@@ -689,14 +729,50 @@ internal class AppViewModel(
                 backStack = listOf(AppRoute.Welcome)
             )
         )
+        progressSync.resetLocalProgress()
     }
 
     private fun setState(state: AppUiState) {
         reduceState { state }
     }
 
+    private fun reloadPersistedProgress() {
+        val stored = initialAppState(persistence)
+        val current = uiState.value
+        val isInLearningSession = current.currentRoute.isLearningSession
+        val restoredSession = if (isInLearningSession) current.restoredSession else stored.restoredSession
+        val restoredRoute = restoredSession
+            ?.toRoute(current.learnedWordIds.size)
+            ?.takeIf(::isValidSessionRoute)
+        val backStack = if (!isInLearningSession &&
+            current.currentRoute == AppRoute.Welcome &&
+            restoredRoute != null
+        ) {
+            listOf(AppRoute.Welcome, restoredRoute)
+        } else if (current.currentRoute == AppRoute.LanguageSelection && stored.hasSelectedLanguage) {
+            // Signed in from onboarding and the account already had progress.
+            listOf(AppRoute.Welcome)
+        } else {
+            current.backStack
+        }
+        setState(
+            current.copy(
+                supportLanguage = stored.supportLanguage,
+                hasSelectedLanguage = stored.hasSelectedLanguage,
+                completedLessonIds = stored.completedLessonIds,
+                learnedWordIds = stored.learnedWordIds,
+                reviewStates = stored.reviewStates,
+                pendingQuickReview = stored.pendingQuickReview,
+                activeDays = stored.activeDays,
+                restoredSession = restoredSession,
+                backStack = backStack
+            )
+        )
+    }
+
     private fun persistActiveRoute(route: AppRoute) {
         persistence.saveActiveSession(route.toActiveSessionOrNull())
+        progressSync.onResumeChanged()
     }
 
     private fun updateProgressCheckpointLanguage(language: SupportLanguage) {
@@ -708,6 +784,7 @@ internal class AppViewModel(
     private fun clearActiveSession() {
         persistence.saveActiveSession(null)
         persistence.saveLessonSession(null)
+        progressSync.onResumeChanged()
     }
 
     private fun isValidSessionRoute(route: AppRoute): Boolean = when (route) {

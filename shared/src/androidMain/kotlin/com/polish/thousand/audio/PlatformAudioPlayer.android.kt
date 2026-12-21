@@ -13,6 +13,7 @@ internal actual class PlatformAudioPlayer(
     private val tempDir: File = File(appContext.cacheDir, "word-audio").apply { mkdirs() }
     private val tempFileBase = File(tempDir, "current-word-audio")
 
+    @Synchronized
     actual fun play(bytes: ByteArray, extension: String) {
         stop()
 
@@ -27,13 +28,7 @@ internal actual class PlatformAudioPlayer(
                         .build()
                 )
                 setDataSource(tempFile.absolutePath)
-                setOnCompletionListener { completedPlayer ->
-                    if (mediaPlayer === completedPlayer) {
-                        stop()
-                    } else {
-                        completedPlayer.release()
-                    }
-                }
+                setOnCompletionListener(::releaseCompleted)
                 prepare()
                 start()
             }
@@ -43,6 +38,7 @@ internal actual class PlatformAudioPlayer(
         }
     }
 
+    @Synchronized
     actual fun stop() {
         mediaPlayer?.runCatching {
             setOnCompletionListener(null)
@@ -51,6 +47,13 @@ internal actual class PlatformAudioPlayer(
         }
         mediaPlayer?.release()
         mediaPlayer = null
+    }
+
+    // Called on the main thread, while play and stop run in the background.
+    @Synchronized
+    private fun releaseCompleted(completedPlayer: MediaPlayer) {
+        completedPlayer.release()
+        if (mediaPlayer === completedPlayer) mediaPlayer = null
     }
 }
 
