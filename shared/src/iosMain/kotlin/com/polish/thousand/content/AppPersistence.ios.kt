@@ -1,47 +1,64 @@
 package com.polish.thousand.content
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import com.polish.thousand.sync.ProgressSyncMetadata
+import com.polish.thousand.sync.toProgressSyncMetadataOrNull
+import com.polish.thousand.sync.toStorageString
+import org.koin.core.scope.Scope
 import platform.Foundation.NSUserDefaults
 
-@Composable
-internal actual fun rememberAppPersistence(): AppPersistence = remember {
+internal actual fun Scope.provideAppPersistence(): AppPersistence =
     IosAppPersistence(NSUserDefaults.standardUserDefaults)
-}
 
 private class IosAppPersistence(
     private val defaults: NSUserDefaults
 ) : AppPersistence {
+    override var currentScope: String = GuestScope
+        private set
+
+    override fun switchScope(scope: String) {
+        currentScope = scope
+    }
+
+    override fun clearCurrentScope() {
+        ScopedKeys.forEach { name -> defaults.removeObjectForKey(key(name)) }
+    }
+
+    private fun key(name: String): String = if (currentScope == GuestScope) {
+        name
+    } else {
+        "${currentScope}_$name"
+    }
+
     override fun loadSupportLanguage(): SupportLanguage? = defaults
-        .stringForKey(SupportLanguageKey)
+        .stringForKey(key(SupportLanguageKey))
         ?.let { stored -> SupportLanguage.entries.firstOrNull { it.name == stored } }
 
     override fun saveSupportLanguage(language: SupportLanguage) {
-        defaults.setObject(language.name, forKey = SupportLanguageKey)
+        defaults.setObject(language.name, forKey = key(SupportLanguageKey))
     }
 
     override fun loadCompletedLessonIds(): Set<String> = defaults
-        .stringForKey(CompletedLessonsKey)
+        .stringForKey(key(CompletedLessonsKey))
         .orEmpty()
         .split(LessonIdSeparator)
         .filterTo(mutableSetOf()) { it.isNotBlank() }
 
     override fun saveCompletedLessonIds(lessonIds: Set<String>) {
-        defaults.setObject(lessonIds.sorted().joinToString(LessonIdSeparator), forKey = CompletedLessonsKey)
+        defaults.setObject(lessonIds.sorted().joinToString(LessonIdSeparator), forKey = key(CompletedLessonsKey))
     }
 
     override fun loadLearnedWordIds(): Set<String> = defaults
-        .stringForKey(LearnedWordsKey)
+        .stringForKey(key(LearnedWordsKey))
         .orEmpty()
         .split(LessonIdSeparator)
         .filterTo(mutableSetOf()) { it.isNotBlank() }
 
     override fun saveLearnedWordIds(wordIds: Set<String>) {
-        defaults.setObject(wordIds.sorted().joinToString(LessonIdSeparator), forKey = LearnedWordsKey)
+        defaults.setObject(wordIds.sorted().joinToString(LessonIdSeparator), forKey = key(LearnedWordsKey))
     }
 
     override fun loadReviewStates(): Map<String, WordReviewState> = defaults
-        .stringForKey(ReviewStatesKey)
+        .stringForKey(key(ReviewStatesKey))
         .orEmpty()
         .split(ReviewRecordSeparator)
         .mapNotNull { it.toWordReviewStateOrNull() }
@@ -50,38 +67,38 @@ private class IosAppPersistence(
     override fun saveReviewStates(states: Map<String, WordReviewState>) {
         defaults.setObject(
             states.values.joinToString(ReviewRecordSeparator) { it.toStorageString() },
-            forKey = ReviewStatesKey
+            forKey = key(ReviewStatesKey)
         )
     }
 
     override fun loadPendingQuickReview(): PendingQuickReview? = defaults
-        .stringForKey(PendingQuickReviewKey)
+        .stringForKey(key(PendingQuickReviewKey))
         ?.toPendingQuickReviewOrNull()
 
     override fun savePendingQuickReview(review: PendingQuickReview?) {
         if (review == null) {
-            defaults.removeObjectForKey(PendingQuickReviewKey)
+            defaults.removeObjectForKey(key(PendingQuickReviewKey))
         } else {
-            defaults.setObject(review.toStorageString(), forKey = PendingQuickReviewKey)
+            defaults.setObject(review.toStorageString(), forKey = key(PendingQuickReviewKey))
         }
     }
 
     override fun loadActiveSession(): ActiveSession? = defaults
-        .stringForKey(ActiveSessionKey)
+        .stringForKey(key(ActiveSessionKey))
         ?.toActiveSessionOrNull()
 
     override fun saveActiveSession(session: ActiveSession?) {
-        if (session == null) defaults.removeObjectForKey(ActiveSessionKey)
-        else defaults.setObject(session.toStorageString(), forKey = ActiveSessionKey)
+        if (session == null) defaults.removeObjectForKey(key(ActiveSessionKey))
+        else defaults.setObject(session.toStorageString(), forKey = key(ActiveSessionKey))
     }
 
     override fun loadLessonSession(): PersistedLessonSession? = defaults
-        .stringForKey(LessonSessionKey)
+        .stringForKey(key(LessonSessionKey))
         ?.toPersistedLessonSessionOrNull()
 
     override fun saveLessonSession(session: PersistedLessonSession?) {
-        if (session == null) defaults.removeObjectForKey(LessonSessionKey)
-        else defaults.setObject(session.toStorageString(), forKey = LessonSessionKey)
+        if (session == null) defaults.removeObjectForKey(key(LessonSessionKey))
+        else defaults.setObject(session.toStorageString(), forKey = key(LessonSessionKey))
     }
 
     override fun loadHasPremium(): Boolean = defaults.boolForKey(HasPremiumKey)
@@ -97,7 +114,7 @@ private class IosAppPersistence(
     }
 
     override fun loadActiveDays(): Set<Long> = defaults
-        .stringForKey(ActiveDaysKey)
+        .stringForKey(key(ActiveDaysKey))
         .orEmpty()
         .split(LessonIdSeparator)
         .mapNotNullTo(mutableSetOf()) { it.toLongOrNull() }
@@ -105,21 +122,30 @@ private class IosAppPersistence(
     override fun saveActiveDays(days: Set<Long>) {
         defaults.setObject(
             days.sorted().joinToString(LessonIdSeparator),
-            forKey = ActiveDaysKey
+            forKey = key(ActiveDaysKey)
         )
     }
 
     override fun loadProgressCheckpoint(): ProgressCheckpoint? = defaults
-        .stringForKey(ProgressCheckpointKey)
+        .stringForKey(key(ProgressCheckpointKey))
         ?.toProgressCheckpointOrNull()
 
     override fun saveProgressCheckpoint(checkpoint: ProgressCheckpoint?) {
         if (checkpoint == null) {
-            defaults.removeObjectForKey(ProgressCheckpointKey)
+            defaults.removeObjectForKey(key(ProgressCheckpointKey))
         } else {
             val value = checkpoint.toStorageString()
-            defaults.setObject(value, forKey = ProgressCheckpointKey)
+            defaults.setObject(value, forKey = key(ProgressCheckpointKey))
         }
+    }
+
+    override fun loadProgressSyncMetadata(): ProgressSyncMetadata = defaults
+        .stringForKey(key(ProgressSyncMetadataKey))
+        ?.toProgressSyncMetadataOrNull()
+        ?: ProgressSyncMetadata()
+
+    override fun saveProgressSyncMetadata(metadata: ProgressSyncMetadata) {
+        defaults.setObject(metadata.toStorageString(), forKey = key(ProgressSyncMetadataKey))
     }
 }
 
@@ -140,6 +166,19 @@ private const val HasPremiumKey = "has_premium"
 private const val HasSeenPaywallKey = "has_seen_paywall"
 private const val ActiveDaysKey = "active_days"
 private const val ProgressCheckpointKey = "progress_checkpoint"
+private const val ProgressSyncMetadataKey = "progress_sync_metadata"
+private val ScopedKeys = listOf(
+    SupportLanguageKey,
+    CompletedLessonsKey,
+    LearnedWordsKey,
+    ReviewStatesKey,
+    PendingQuickReviewKey,
+    ActiveSessionKey,
+    LessonSessionKey,
+    ActiveDaysKey,
+    ProgressCheckpointKey,
+    ProgressSyncMetadataKey
+)
 
 private fun WordReviewState.toStorageString(): String = listOf(
     wordId,

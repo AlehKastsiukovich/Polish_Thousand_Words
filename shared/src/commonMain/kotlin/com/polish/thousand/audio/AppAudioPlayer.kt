@@ -3,8 +3,11 @@ package com.polish.thousand.audio
 import com.polish.thousand.content.LessonItemContent
 import com.polish.thousand.core.mvi.AppDispatchers
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import polishthousand.shared.generated.resources.Res
 
 internal interface AppAudioPlayer {
@@ -22,18 +25,25 @@ internal class AppAudioPlayerImpl(
 
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
 
+    // The platform players are not thread-safe and share one temporary file.
+    private val playerMutex = Mutex()
+    private var playback: Job? = null
+
     override fun playWord(item: LessonItemContent) {
-        scope.launch {
-            loadWordAudio(item)?.let { bytes ->
-                platformAudioPlayer.play(bytes, WordAudioExtension)
-            }
+        playback?.cancel()
+        playback = scope.launch {
+            val bytes = loadWordAudio(item) ?: return@launch
+            playerMutex.withLock { platformAudioPlayer.play(bytes, WordAudioExtension) }
         }
     }
 
     override fun playExample(item: LessonItemContent, exampleIndex: Int) = Unit
 
     override fun stop() {
-        platformAudioPlayer.stop()
+        playback?.cancel()
+        playback = scope.launch {
+            playerMutex.withLock { platformAudioPlayer.stop() }
+        }
     }
 }
 

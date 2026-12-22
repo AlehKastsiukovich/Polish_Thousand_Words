@@ -1,0 +1,31 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // One document per user keeps a sync at one read and at most one write.
+    match /users/{uid}/state/progress {
+      function isOwner() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+
+      // Keep in step with ProgressSnapshot.toDocument() and ProgressSyncSchemaVersion.
+      // All 1000 words take about 50,000 characters. The limit stops anyone from storing
+      // large documents, whose downloads would use up the traffic quota.
+      function isValidProgress(data) {
+        return data.keys().hasOnly(['ownerUid', 'schemaVersion', 'updatedAt', 'progress'])
+          && data.ownerUid == uid
+          && data.schemaVersion == 1
+          && data.updatedAt == request.time
+          && data.progress is string
+          && data.progress.size() <= 150000;
+      }
+
+      allow read, delete: if isOwner();
+      allow create, update: if isOwner() && isValidProgress(request.resource.data);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

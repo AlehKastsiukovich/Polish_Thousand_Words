@@ -15,6 +15,7 @@ import com.polish.thousand.core.mvi.StoreViewModel
 import com.polish.thousand.core.mvi.UiEffect
 import com.polish.thousand.core.mvi.UiIntent
 import com.polish.thousand.core.mvi.UiState
+import com.polish.thousand.sync.ProgressSyncCoordinator
 
 internal enum class LessonPhase {
     Review,
@@ -40,7 +41,9 @@ internal data class LessonUiState(
     val selectedAnswer: String? = null,
     val submittedAnswer: String? = null,
     val correctPracticeWordIds: Set<String> = emptySet(),
-    val isReviewAnswerVisible: Boolean = false
+    val isReviewAnswerVisible: Boolean = false,
+    /** The result has been sent. Opening the same words again must start a new session. */
+    val isFinished: Boolean = false
 ) : UiState {
     val isReady: Boolean get() = sessionKey != null && lesson != null
 
@@ -77,6 +80,9 @@ internal sealed interface LessonIntent : UiIntent {
     data object Previous : LessonIntent
     data object PrimaryAction : LessonIntent
     data class SelectAnswer(val answer: String) : LessonIntent
+
+    /** Forgets the lesson kept in memory, for example after a progress reset. */
+    data object DiscardSession : LessonIntent
 }
 
 internal sealed interface LessonEffect : UiEffect {
@@ -91,6 +97,7 @@ internal sealed interface LessonEffect : UiEffect {
 
 internal class LessonViewModel(
     private val persistence: AppPersistence,
+    private val progressSync: ProgressSyncCoordinator,
     appDispatchers: AppDispatchers
 ) : StoreViewModel<LessonUiState, LessonIntent, LessonEffect>(
     initialUiState = LessonUiState(),
@@ -108,13 +115,21 @@ internal class LessonViewModel(
             is LessonIntent.SelectAnswer -> updateState {
                 if (submittedAnswer == null) copy(selectedAnswer = intent.answer) else this
             }
+            LessonIntent.DiscardSession -> reduceState { LessonUiState() }
         }
     }
 
     private fun startSession(intent: LessonIntent.StartSession) {
-        if (uiState.value.sessionKey == intent.sessionKey) {
-            if (uiState.value.supportLanguage != intent.supportLanguage) {
-                updateState { copy(supportLanguage = intent.supportLanguage) }
+        val current = uiState.value
+        if (current.sessionKey == intent.sessionKey && !current.isFinished) {
+            if (current.supportLanguage != intent.supportLanguage) {
+                updateState {
+                    copy(
+                        supportLanguage = intent.supportLanguage,
+                        // Options are translations, so a pick in the old language would be graded as wrong.
+                        selectedAnswer = selectedAnswer.takeIf { submittedAnswer != null }
+                    )
+                }
             }
             return
         }
@@ -147,6 +162,7 @@ internal class LessonViewModel(
 
     private fun submitReviewAnswer(quality: ReviewQuality) {
         val state = uiState.value
+        if (state.isFinished) return
         val item = state.reviewItems.getOrNull(state.reviewIndex) ?: return
         val isLast = state.reviewIndex == state.reviewItems.lastIndex
         sendEffect(
@@ -157,7 +173,7 @@ internal class LessonViewModel(
             )
         )
         when {
-            isLast && state.reviewOnly -> persistence.saveLessonSession(null)
+            isLast && state.reviewOnly -> finishSession()
             isLast -> updateState {
                 copy(
                     phase = LessonPhase.Learn,
@@ -203,6 +219,7 @@ internal class LessonViewModel(
 
     private fun primaryAction() {
         val state = uiState.value
+        if (state.isFinished) return
         val lesson = state.lesson ?: return
         when (state.phase) {
             LessonPhase.Review -> Unit
@@ -229,7 +246,7 @@ internal class LessonViewModel(
                         )
                     }
                 } else if (state.practiceIndex == lesson.items.lastIndex) {
-                    persistence.saveLessonSession(null)
+                    finishSession()
                     sendEffect(LessonEffect.LessonCompleted(state.correctPracticeWordIds))
                 } else {
                     updateState {
@@ -244,6 +261,11 @@ internal class LessonViewModel(
         }
     }
 
+    private fun finishSession() {
+        persistence.saveLessonSession(null)
+        reduceState { it.copy(isFinished = true) }
+    }
+
     private fun updateState(reducer: LessonUiState.() -> LessonUiState) {
         val state = uiState.value.reducer()
         setState(state)
@@ -253,6 +275,7 @@ internal class LessonViewModel(
         reduceState { state }
         state.toPersistedSessionOrNull()?.let(persistence::saveLessonSession)
         state.toProgressCheckpointOrNull()?.let(persistence::saveProgressCheckpoint)
+        progressSync.onResumeChanged()
     }
 }
 

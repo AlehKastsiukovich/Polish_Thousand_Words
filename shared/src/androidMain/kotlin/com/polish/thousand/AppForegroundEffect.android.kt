@@ -8,14 +8,20 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @Composable
-internal actual fun AppForegroundEffect(onForeground: () -> Unit) {
+internal actual fun AppForegroundEffect(
+    onForeground: () -> Unit,
+    onBackground: () -> Unit
+) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnForeground = rememberUpdatedState(onForeground)
+    val currentOnBackground = rememberUpdatedState(onBackground)
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                currentOnForeground.value()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> currentOnForeground.value()
+                Lifecycle.Event.ON_STOP -> currentOnBackground.value()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

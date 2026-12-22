@@ -1,63 +1,84 @@
 package com.polish.thousand.content
 
 import android.content.Context
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.edit
+import com.polish.thousand.sync.ProgressSyncMetadata
+import com.polish.thousand.sync.toProgressSyncMetadataOrNull
+import com.polish.thousand.sync.toStorageString
+import org.koin.core.scope.Scope
 
-@Composable
-internal actual fun rememberAppPersistence(): AppPersistence {
-    val context = LocalContext.current.applicationContext
-    return remember(context) { AndroidAppPersistence(context) }
-}
+internal actual fun Scope.provideAppPersistence(): AppPersistence = AndroidAppPersistence(get())
 
 private class AndroidAppPersistence(context: Context) : AppPersistence {
-    private val preferences = context.getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
-    private val resumePreferences = context.getSharedPreferences(ResumePreferencesName, Context.MODE_PRIVATE)
+    private val applicationContext = context.applicationContext
+    override var currentScope: String = GuestScope
+        private set
 
-    override fun loadSupportLanguage(): SupportLanguage? = preferences
+    override fun switchScope(scope: String) {
+        currentScope = scope
+    }
+
+    init {
+        moveAccessFlagsOutOfBackedUpPreferences()
+    }
+
+    override fun clearCurrentScope() {
+        preferences().edit { clear() }
+        resumePreferences().edit { clear() }
+    }
+
+    private fun preferences() = applicationContext.getSharedPreferences(
+        preferencesName(currentScope),
+        Context.MODE_PRIVATE
+    )
+
+    private fun resumePreferences() = applicationContext.getSharedPreferences(
+        resumePreferencesName(currentScope),
+        Context.MODE_PRIVATE
+    )
+
+    override fun loadSupportLanguage(): SupportLanguage? = preferences()
         .getString(SupportLanguageKey, null)
         ?.let { stored -> SupportLanguage.entries.firstOrNull { it.name == stored } }
 
     override fun saveSupportLanguage(language: SupportLanguage) {
-        preferences.edit { putString(SupportLanguageKey, language.name) }
+        preferences().edit { putString(SupportLanguageKey, language.name) }
     }
 
     override fun loadCompletedLessonIds(): Set<String> =
-        preferences.getStringSet(CompletedLessonsKey, emptySet()).orEmpty()
+        preferences().getStringSet(CompletedLessonsKey, emptySet()).orEmpty()
 
     override fun saveCompletedLessonIds(lessonIds: Set<String>) {
-        preferences.edit { putStringSet(CompletedLessonsKey, lessonIds) }
+        preferences().edit { putStringSet(CompletedLessonsKey, lessonIds) }
     }
 
     override fun loadLearnedWordIds(): Set<String> =
-        preferences.getStringSet(LearnedWordsKey, emptySet()).orEmpty()
+        preferences().getStringSet(LearnedWordsKey, emptySet()).orEmpty()
 
     override fun saveLearnedWordIds(wordIds: Set<String>) {
-        preferences.edit { putStringSet(LearnedWordsKey, wordIds) }
+        preferences().edit { putStringSet(LearnedWordsKey, wordIds) }
     }
 
-    override fun loadReviewStates(): Map<String, WordReviewState> = preferences
+    override fun loadReviewStates(): Map<String, WordReviewState> = preferences()
         .getStringSet(ReviewStatesKey, emptySet())
         .orEmpty()
         .mapNotNull { it.toWordReviewStateOrNull() }
         .associateBy { it.wordId }
 
     override fun saveReviewStates(states: Map<String, WordReviewState>) {
-        preferences.edit {
+        preferences().edit {
             putStringSet(
                 ReviewStatesKey,
                 states.values.mapTo(mutableSetOf()) { it.toStorageString() })
         }
     }
 
-    override fun loadPendingQuickReview(): PendingQuickReview? = preferences
+    override fun loadPendingQuickReview(): PendingQuickReview? = preferences()
         .getString(PendingQuickReviewKey, null)
         ?.toPendingQuickReviewOrNull()
 
     override fun savePendingQuickReview(review: PendingQuickReview?) {
-        preferences.edit {
+        preferences().edit {
             if (review == null) {
                 remove(PendingQuickReviewKey)
             } else {
@@ -66,65 +87,96 @@ private class AndroidAppPersistence(context: Context) : AppPersistence {
         }
     }
 
-    override fun loadActiveSession(): ActiveSession? = preferences
+    override fun loadActiveSession(): ActiveSession? = preferences()
         .getString(ActiveSessionKey, null)
         ?.toActiveSessionOrNull()
 
     override fun saveActiveSession(session: ActiveSession?) {
-        preferences.edit {
+        preferences().edit {
             if (session == null) remove(ActiveSessionKey)
             else putString(ActiveSessionKey, session.toStorageString())
         }
     }
 
-    override fun loadLessonSession(): PersistedLessonSession? = preferences
+    override fun loadLessonSession(): PersistedLessonSession? = preferences()
         .getString(LessonSessionKey, null)
         ?.toPersistedLessonSessionOrNull()
 
     override fun saveLessonSession(session: PersistedLessonSession?) {
-        preferences.edit {
+        preferences().edit {
             if (session == null) remove(LessonSessionKey)
             else putString(LessonSessionKey, session.toStorageString())
         }
     }
 
-    override fun loadHasPremium(): Boolean = preferences.getBoolean(HasPremiumKey, false)
+    override fun loadHasPremium(): Boolean = accessPreferences()
+        .getBoolean(HasPremiumKey, false)
 
     override fun saveHasPremium(hasPremium: Boolean) {
-        preferences.edit { putBoolean(HasPremiumKey, hasPremium) }
+        accessPreferences().edit { putBoolean(HasPremiumKey, hasPremium) }
     }
 
-    override fun loadHasSeenPaywall(): Boolean = preferences.getBoolean(HasSeenPaywallKey, false)
+    override fun loadHasSeenPaywall(): Boolean = accessPreferences()
+        .getBoolean(HasSeenPaywallKey, false)
 
     override fun saveHasSeenPaywall(hasSeenPaywall: Boolean) {
-        preferences.edit { putBoolean(HasSeenPaywallKey, hasSeenPaywall) }
+        accessPreferences().edit { putBoolean(HasSeenPaywallKey, hasSeenPaywall) }
     }
 
-    override fun loadActiveDays(): Set<Long> = preferences
+    override fun loadActiveDays(): Set<Long> = preferences()
         .getStringSet(ActiveDaysKey, emptySet())
         .orEmpty()
         .mapNotNullTo(mutableSetOf()) { it.toLongOrNull() }
 
     override fun saveActiveDays(days: Set<Long>) {
-        preferences.edit {
+        preferences().edit {
             putStringSet(ActiveDaysKey, days.mapTo(mutableSetOf()) { it.toString() })
         }
     }
 
-    override fun loadProgressCheckpoint(): ProgressCheckpoint? = resumePreferences
+    override fun loadProgressCheckpoint(): ProgressCheckpoint? = resumePreferences()
         .getString(ProgressCheckpointKey, null)
         ?.toProgressCheckpointOrNull()
 
     override fun saveProgressCheckpoint(checkpoint: ProgressCheckpoint?) {
-        resumePreferences.edit {
+        resumePreferences().edit {
             if (checkpoint == null) remove(ProgressCheckpointKey)
             else putString(ProgressCheckpointKey, checkpoint.toStorageString())
         }
     }
+
+    override fun loadProgressSyncMetadata(): ProgressSyncMetadata = preferences()
+        .getString(ProgressSyncMetadataKey, null)
+        ?.toProgressSyncMetadataOrNull()
+        ?: ProgressSyncMetadata()
+
+    override fun saveProgressSyncMetadata(metadata: ProgressSyncMetadata) {
+        preferences().edit { putString(ProgressSyncMetadataKey, metadata.toStorageString()) }
+    }
+
+    /** Deliberately absent from the backup rules: a restored backup must never grant premium. */
+    private fun accessPreferences() = applicationContext.getSharedPreferences(
+        AccessPreferencesName,
+        Context.MODE_PRIVATE
+    )
+
+    private fun moveAccessFlagsOutOfBackedUpPreferences() {
+        val legacy = applicationContext.getSharedPreferences(LegacyPreferencesName, Context.MODE_PRIVATE)
+        if (!legacy.contains(HasPremiumKey) && !legacy.contains(HasSeenPaywallKey)) return
+        if (legacy.getBoolean(HasSeenPaywallKey, false)) saveHasSeenPaywall(true)
+        // Premium is not carried over: the store is the only source of the entitlement.
+        legacy.edit {
+            remove(HasPremiumKey)
+            remove(HasSeenPaywallKey)
+        }
+    }
 }
 
-private const val PreferencesName = "polish_thousand_progress"
-private const val ResumePreferencesName = "polish_thousand_resume"
+private const val LegacyPreferencesName = "polish_thousand_progress"
+private const val AccessPreferencesName = "polish_thousand_access"
+private const val LegacyResumePreferencesName = "polish_thousand_resume"
+private const val ScopedPreferencesPrefix = "polish_thousand_progress_"
+private const val ScopedResumePreferencesPrefix = "polish_thousand_resume_"
 private const val SupportLanguageKey = "support_language"
 private const val CompletedLessonsKey = "completed_lesson_ids"
 private const val LearnedWordsKey = "learned_word_ids"
@@ -136,10 +188,23 @@ private const val HasPremiumKey = "has_premium"
 private const val HasSeenPaywallKey = "has_seen_paywall"
 private const val ActiveDaysKey = "active_days"
 private const val ProgressCheckpointKey = "progress_checkpoint"
+private const val ProgressSyncMetadataKey = "progress_sync_metadata"
 private const val ReviewStateSeparator = "|"
 private const val PendingQuickReviewWordSeparator = ","
 private const val SessionFieldSeparator = "\u001F"
 private const val SessionItemSeparator = "\u001E"
+
+private fun preferencesName(scope: String): String = if (scope == GuestScope) {
+    LegacyPreferencesName
+} else {
+    ScopedPreferencesPrefix + scope.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+}
+
+private fun resumePreferencesName(scope: String): String = if (scope == GuestScope) {
+    LegacyResumePreferencesName
+} else {
+    ScopedResumePreferencesPrefix + scope.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+}
 
 private fun WordReviewState.toStorageString(): String = listOf(
     wordId,

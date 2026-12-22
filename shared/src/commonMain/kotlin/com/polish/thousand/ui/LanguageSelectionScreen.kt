@@ -26,6 +26,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,12 +46,16 @@ import com.polish.thousand.content.SupportLanguage
 import com.polish.thousand.core.designsystem.PolishThousandTheme
 import com.polish.thousand.core.designsystem.appColors
 import com.polish.thousand.core.designsystem.appSpacing
+import com.polish.thousand.sync.SyncStatus
+import com.polish.thousand.sync.SyncUiState
 
 @Composable
 internal fun LanguageSelectionScreen(
     selectedLanguage: SupportLanguage? = null,
     interfaceLanguage: BootstrapLanguage = BootstrapLanguage.English,
-    onLanguageSelected: (SupportLanguage) -> Unit = {}
+    onLanguageSelected: (SupportLanguage) -> Unit = {},
+    syncUiState: SyncUiState = SyncUiState(isAvailable = false),
+    onSignInClick: () -> Unit = {}
 ) {
     val spacing = MaterialTheme.appSpacing
     val colors = MaterialTheme.appColors
@@ -137,6 +142,14 @@ internal fun LanguageSelectionScreen(
                 )
             }
 
+            if (syncUiState.isAvailable) {
+                RestoreProgressAction(
+                    text = text,
+                    syncUiState = syncUiState,
+                    onSignInClick = onSignInClick
+                )
+            }
+
             Spacer(modifier = Modifier.height(spacing.md))
             Text(
                 text = text.footer,
@@ -145,6 +158,41 @@ internal fun LanguageSelectionScreen(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.56f)
             )
+        }
+    }
+}
+
+@Composable
+private fun RestoreProgressAction(
+    text: LanguageSelectionText,
+    syncUiState: SyncUiState,
+    onSignInClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(modifier = Modifier.height(MaterialTheme.appSpacing.sm))
+        val message = when {
+            syncUiState.status == SyncStatus.Syncing -> text.restoring
+            syncUiState.error != null -> text.restoreFailed
+            syncUiState.isSignedIn -> text.nothingToRestore
+            else -> null
+        }
+        if (message != null) {
+            Text(
+                text = message,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f)
+            )
+        }
+        val canSignIn = syncUiState.status != SyncStatus.Syncing &&
+            (!syncUiState.isSignedIn || syncUiState.error != null)
+        if (canSignIn) {
+            TextButton(onClick = onSignInClick) {
+                Text(text = text.restoreProgress, fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }
@@ -287,7 +335,11 @@ private data class LanguageSelectionText(
     val description: String,
     val selectToContinue: String,
     val startLearning: String,
-    val footer: String
+    val footer: String,
+    val restoreProgress: String,
+    val restoring: String,
+    val restoreFailed: String,
+    val nothingToRestore: String
 )
 
 private val BootstrapLanguage.selectionText: LanguageSelectionText
@@ -297,21 +349,33 @@ private val BootstrapLanguage.selectionText: LanguageSelectionText
             description = "We’ll use it for every translation and explanation.",
             selectToContinue = "Choose one to continue",
             startLearning = "Start learning",
-            footer = "No account needed · Change anytime"
+            footer = "No account needed · Change anytime",
+            restoreProgress = "Been here before? Sign in with Google",
+            restoring = "Restoring your progress…",
+            restoreFailed = "Couldn’t restore your progress. Check your connection.",
+            nothingToRestore = "You’re signed in. Choose a language to start."
         )
         BootstrapLanguage.Ukrainian -> LanguageSelectionText(
             title = "Яка мова для вас природна?",
             description = "Ми використовуватимемо її для перекладів і пояснень.",
             selectToContinue = "Оберіть мову, щоб продовжити",
             startLearning = "Почати навчання",
-            footer = "Без облікового запису · Можна змінити будь-коли"
+            footer = "Без облікового запису · Можна змінити будь-коли",
+            restoreProgress = "Уже є прогрес? Увійти через Google",
+            restoring = "Відновлюємо прогрес…",
+            restoreFailed = "Не вдалося відновити прогрес. Перевірте інтернет.",
+            nothingToRestore = "Ви ввійшли. Оберіть мову, щоб почати."
         )
         BootstrapLanguage.Russian -> LanguageSelectionText(
             title = "Какой язык для вас привычнее?",
             description = "Мы будем использовать его для переводов и объяснений.",
             selectToContinue = "Выберите язык, чтобы продолжить",
             startLearning = "Начать обучение",
-            footer = "Без аккаунта · Можно изменить в любое время"
+            footer = "Без аккаунта · Можно изменить в любое время",
+            restoreProgress = "Уже есть прогресс? Войти через Google",
+            restoring = "Восстанавливаем прогресс…",
+            restoreFailed = "Не удалось восстановить прогресс. Проверьте интернет.",
+            nothingToRestore = "Вы вошли. Выберите язык, чтобы начать."
         )
     }
 
